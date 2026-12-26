@@ -325,3 +325,61 @@ test('dos fracasos en la cuarta misión sí la hacen fracasar con 7, 8, 9 y 10 j
     assert.equal(s.missions[3].result,'FAIL',`dos FAIL deben hacer fracasar la misión con ${n} jugadores`);
   }
 });
+
+test('Percival recibe el orden de mesa sin filtrar quién es Merlín y quién Morgana', () => {
+  const ps = players(5);
+  const assignA = [
+    { playerId: 'p1', role: 'MERLIN' },
+    { playerId: 'p2', role: 'PERCIVAL' },
+    { playerId: 'p3', role: 'LOYAL_SERVANT' },
+    { playerId: 'p4', role: 'ASSASSIN' },
+    { playerId: 'p5', role: 'MORGANA' },
+  ];
+  const assignB = [
+    { playerId: 'p5', role: 'MORGANA' },
+    { playerId: 'p1', role: 'MERLIN' },
+    { playerId: 'p2', role: 'PERCIVAL' },
+    { playerId: 'p3', role: 'LOYAL_SERVANT' },
+    { playerId: 'p4', role: 'ASSASSIN' },
+  ];
+  const sA = r.createGameState(ps, assignA, 0);
+  const sB = r.createGameState(ps, assignB, 0);
+  assert.deepEqual(r.getInitialKnowledge(sA, 'p2').sees, ['p1', 'p5']);
+  assert.deepEqual(r.getInitialKnowledge(sB, 'p2').sees, ['p1', 'p5']);
+});
+
+test('votación de equipo online simultánea resuelve por mayoría estricta y guarda lastTeamVote', () => {
+  let s = r.proposeTeam(state(5), ['p1', 'p2']);
+  s = r.submitTeamVote(s, 'p1', true);
+  s = r.submitTeamVote(s, 'p2', true);
+  assert.equal(s.phase, 'TEAM_VOTE_RESULT');
+  assert.throws(() => r.submitTeamVote(s, 'p1', false));
+  assert.throws(() => r.submitTeamVote(s, 'ghost', true));
+  s = r.submitTeamVote(s, 'p3', true);
+  s = r.submitTeamVote(s, 'p4', false);
+  s = r.submitTeamVote(s, 'p5', false);
+  assert.equal(s.phase, 'MISSION_VOTING');
+  assert.equal(s.lastTeamVote.approved, true);
+  assert.equal(s.lastTeamVote.approvedCount, 3);
+  assert.equal(s.lastTeamVote.rejectedCount, 2);
+  assert.deepEqual(s.privateTeamVotes, {});
+});
+
+test('empate en votación online rechaza el equipo', () => {
+  let s = r.proposeTeam(state(6), ['p1', 'p2']);
+  s = r.submitTeamVote(s, 'p1', true);
+  s = r.submitTeamVote(s, 'p2', true);
+  s = r.submitTeamVote(s, 'p3', true);
+  s = r.submitTeamVote(s, 'p4', false);
+  s = r.submitTeamVote(s, 'p5', false);
+  s = r.submitTeamVote(s, 'p6', false);
+  assert.equal(s.phase, 'TEAM_PROPOSAL');
+  assert.equal(s.lastTeamVote.approved, false);
+  assert.equal(s.failedTeamProposals, 1);
+  assert.equal(s.leaderIndex, 1);
+});
+
+test('createGameState rechaza tipos inválidos en runtime con RuleError', () => {
+  assert.throws(() => r.createGameState([{ id: 123, name: 'A', connected: true, ready: true }], [], 0), r.RuleError);
+  assert.throws(() => r.validateRoleSetup(5, 'invalid'), r.RuleError);
+});

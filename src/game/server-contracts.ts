@@ -1,6 +1,6 @@
 import {
-  GameState, MissionVote, RoleId, RuleError, getInitialKnowledge, getSide,
-  proposeTeam, resolveTeamVote, submitMissionVote, beginMissionReveal,
+  GameState, MissionVote, RoleId, RuleError, TeamVoteRecord, getInitialKnowledge, getSide,
+  proposeTeam, submitTeamVote, resolveTeamVote, submitMissionVote, beginMissionReveal,
   revealNextMissionCard, resolveRevealedMission, resolveAssassination,
   getMissionRevealView,
 } from './rules';
@@ -12,6 +12,7 @@ export interface AuthenticatedActor {
 
 export type ServerCommand =
   | { type: 'PROPOSE_TEAM'; playerIds: string[] }
+  | { type: 'SUBMIT_TEAM_VOTE'; approve: boolean }
   | { type: 'RECORD_TEAM_VOTE'; approved: boolean }
   | { type: 'SUBMIT_MISSION_VOTE'; vote: MissionVote }
   | { type: 'BEGIN_MISSION_REVEAL' }
@@ -54,8 +55,19 @@ export interface PublicGameDTO {
   proposedTeam: string[];
   missions: PublicMission[];
   winner?: 'GOOD' | 'EVIL';
+  /** If configured: 'ONLINE' enables individual voting, 'ADMIN' delegates to host summary. */
+  teamVoteMode?: GameState['teamVoteMode'];
+  /** Present during TEAM_VOTE_RESULT when using online voting; never exposes vote values. */
+  teamVoteProgress?: { votedPlayerIds: string[]; totalPlayers: number };
+  /** Public record of the most recent resolved online team vote. */
+  lastTeamVote?: TeamVoteRecord;
+  /** Present during MISSION_VOTING; never exposes vote values. */
+  missionVoteProgress?: { votedPlayerIds: string[]; totalMembers: number };
   /** Present only during reveal; contains revealed cards, never pending values. */
   missionReveal?: { revealedCards: MissionVote[]; remainingCards: number };
+  /** Disclosed only when the game is FINISHED. */
+  assassinationTargetId?: string;
+  assassinationCorrect?: boolean;
   /** Roles are disclosed only after the game is over. */
   finalRoles?: Array<{ playerId: string; role: RoleId }>;
 }
@@ -83,6 +95,10 @@ export class RevisionConflictError extends Error {
 
 export function toPublicGameDTO(game: VersionedGame): PublicGameDTO {
   const s = game.state;
+  const seatIndex = new Map(s.players.map((p, idx) => [p.id, idx]));
+  const sortBySeat = (ids: string[]) =>
+    ids.filter((id) => seatIndex.has(id)).sort((a, b) => (seatIndex.get(a) ?? 0) - (seatIndex.get(b) ?? 0));
+
   const dto: PublicGameDTO = {
     revision: game.revision,
     phase: s.phase,
@@ -99,9 +115,33 @@ export function toPublicGameDTO(game: VersionedGame): PublicGameDTO {
         ...(successCount !== undefined ? { successCount } : {}),
         ...(failCount !== undefined ? { failCount } : {}) })),
     ...(s.winner ? { winner: s.winner } : {}),
+    ...(s.teamVoteMode ? { teamVoteMode: s.teamVoteMode } : {}),
   };
+  if (s.lastTeamVote) {
+    dto.lastTeamVote = {
+      ...s.lastTeamVote,
+      teamPlayerIds: [...s.lastTeamVote.teamPlayerIds],
+      votes: { ...s.lastTeamVote.votes },
+    };
+  }
+  if (s.phase === 'TEAM_VOTE_RESULT' && s.teamVoteMode !== 'ADMIN') {
+    dto.teamVoteProgress = {
+      votedPlayerIds: sortBySeat(Object.keys(s.privateTeamVotes ?? {})),
+      totalPlayers: s.playerCount,
+    };
+  }
+  if (s.phase === 'MISSION_VOTING') {
+    dto.missionVoteProgress = {
+      votedPlayerIds: sortBySeat(Object.keys(s.privateMissionVotes)),
+      totalMembers: s.proposedTeam.length,
+    };
+  }
   if (s.phase === 'MISSION_REVEAL') dto.missionReveal = getMissionRevealView(s);
-  if (s.phase === 'FINISHED') dto.finalRoles = s.roles.map((r) => ({ ...r }));
+  if (s.phase === 'FINISHED') {
+    if (s.assassinationTargetId !== undefined) dto.assassinationTargetId = s.assassinationTargetId;
+    if (s.assassinationCorrect !== undefined) dto.assassinationCorrect = s.assassinationCorrect;
+    dto.finalRoles = s.roles.map((r) => ({ ...r }));
+  }
   return dto;
 }
 
@@ -142,7 +182,12 @@ export function applyAuthorizedCommand(
   envelope: CommandEnvelope,
   random: () => number,
 ): VersionedGame {
-  if (!envelope.commandId.trim()) throw new RuleError('commandId es obligatorio.');
+  if (!envelope || typeof envelope !== 'object' || !envelope.command || typeof envelope.command !== 'object') {
+    throw new RuleError('El comando no es válido.');
+  }
+  if (typeof envelope.commandId !== 'string' || !envelope.commandId.trim()) {
+    throw new RuleError('commandId es obligatorio.');
+  }
   if (!Number.isSafeInteger(envelope.expectedRevision) || envelope.expectedRevision < 0) {
     throw new RuleError('expectedRevision no es válido.');
   }
@@ -154,10 +199,25 @@ export function applyAuthorizedCommand(
   switch (envelope.command.type) {
     case 'PROPOSE_TEAM':
       if (index !== s.leaderIndex) throw new AuthorizationError('Solo el líder actual puede proponer el equipo.');
+      if (!Array.isArray(envelope.command.playerIds)) {
+        throw new RuleError('playerIds debe ser una lista válida.');
+      }
       next = proposeTeam(s, envelope.command.playerIds);
       break;
+    case 'SUBMIT_TEAM_VOTE':
+      if (s.teamVoteMode === 'ADMIN') {
+        throw new RuleError('La votación individual de equipos está deshabilitada en esta sala.');
+      }
+      next = submitTeamVote(s, actor.playerId, envelope.command.approve);
+      break;
     case 'RECORD_TEAM_VOTE':
+      if (s.teamVoteMode === 'ONLINE') {
+        throw new RuleError('En modo de votación online cada jugador debe emitir su propio voto.');
+      }
       requireAdmin(game, actor);
+      if (typeof envelope.command.approved !== 'boolean') {
+        throw new RuleError('approved debe ser un valor booleano.');
+      }
       next = resolveTeamVote(s, envelope.command.approved);
       break;
     case 'SUBMIT_MISSION_VOTE':
@@ -173,6 +233,9 @@ export function applyAuthorizedCommand(
       break;
     case 'ASSASSINATE':
       requireAssassin(game, actor);
+      if (typeof envelope.command.targetPlayerId !== 'string') {
+        throw new RuleError('targetPlayerId debe ser un identificador válido.');
+      }
       next = resolveAssassination(s, envelope.command.targetPlayerId);
       break;
     case 'CLAIM_TEMPORARY_ADMIN': {
@@ -189,7 +252,7 @@ export function applyAuthorizedCommand(
       if (s.phase === 'FINISHED' || s.phase === 'CANCELLED' || s.phase === 'LOBBY' || s.phase === 'READY') {
         throw new RuleError('No se puede cancelar la partida en esta fase.');
       }
-      next = { ...s, phase: 'CANCELLED', missionReveal: undefined, privateMissionVotes: {} };
+      next = { ...s, phase: 'CANCELLED', missionReveal: undefined, privateMissionVotes: {}, privateTeamVotes: {} };
       break;
     default: {
       const exhaustive: never = envelope.command;

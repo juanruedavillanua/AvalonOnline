@@ -81,3 +81,29 @@ test('el inicializador persiste sala, miembros, secretos y snapshot dentro de BE
   assert.match(initializer, /BEGIN[\s\S]*COMMIT[\s\S]*ROLLBACK/i);
   assert.match(initializer, /validateRoleSetup/i);
 });
+
+test('la migración 004 añade usuarios, credenciales aisladas, sesiones hashed e historial con RLS forzado', () => {
+  const m4 = fs.readFileSync(path.join(__dirname, '../db/004_users_profiles_stats.sql'), 'utf8');
+  const s4 = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261226000400_users_profiles_stats.sql'), 'utf8');
+  assert.equal(m4, s4);
+  for (const tbl of ['user_profiles', 'user_credentials', 'user_sessions', 'password_reset_tokens', 'match_history', 'match_history_players']) {
+    assert.match(m4, new RegExp(`create table if not exists app_private\\.${tbl}`, 'i'));
+  }
+  assert.match(m4, /enable row level security/i);
+  assert.match(m4, /force row level security/i);
+  assert.match(m4, /revoke all on table app_private\.%I from public, anon, authenticated/i);
+  assert.match(m4, /octet_length\(token_hash\) = 32/i);
+  const pgTap001 = fs.readFileSync(path.join(__dirname, '../supabase/tests/001_security_contract.sql'), 'utf8');
+  assert.match(pgTap001, /count\(\*\) = 19/i);
+});
+
+test('la migración 005 añade room_snapshots con RLS forzado y espejo en Supabase', () => {
+  const m5 = fs.readFileSync(path.join(__dirname, '../db/005_room_snapshots.sql'), 'utf8');
+  const s5 = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261226000500_room_snapshots.sql'), 'utf8');
+  assert.equal(m5, s5);
+  assert.match(m5, /create table if not exists app_private\.room_snapshots/i);
+  assert.match(m5, /enable row level security/i);
+  assert.match(m5, /force row level security/i);
+  assert.match(m5, /revoke all on table app_private\.room_snapshots from public, anon, authenticated/i);
+  assert.match(m5, /grant select, insert, update, delete on table app_private\.room_snapshots to service_role/i);
+});

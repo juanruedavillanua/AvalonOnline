@@ -5,6 +5,7 @@
  */
 
 export type Side = 'GOOD' | 'EVIL';
+export type TeamVoteMode = 'ONLINE' | 'ADMIN';
 export type MissionVote = 'SUCCESS' | 'FAIL';
 export type MissionResult = 'SUCCESS' | 'FAIL';
 export type Phase =
@@ -60,6 +61,17 @@ export interface MissionRevealView {
   remainingCards: number;
 }
 
+export interface TeamVoteRecord {
+  missionNumber: 1 | 2 | 3 | 4 | 5;
+  proposalNumber: number;
+  teamPlayerIds: string[];
+  approved: boolean;
+  approvedCount: number;
+  rejectedCount: number;
+  /** Individual approve/reject decisions, disclosed only after all players voted. */
+  votes: Record<string, boolean>;
+}
+
 export interface GameState {
   playerCount: number;
   players: Player[];
@@ -71,6 +83,12 @@ export interface GameState {
   currentProposalNumber: number;
   proposedTeam: string[];
   missions: MissionRecord[];
+  /** Optional explicit mode: 'ONLINE' (individual votes) or 'ADMIN' (tabletop summary). */
+  teamVoteMode?: TeamVoteMode;
+  /** Private in-flight online team votes. Never expose values before resolution. */
+  privateTeamVotes?: Record<string, boolean>;
+  /** Public record of the last resolved online team vote. */
+  lastTeamVote?: TeamVoteRecord;
   /** Private server-side submissions. Never expose this object to clients. */
   privateMissionVotes: Record<string, MissionVote>;
   /** Server-private reveal deck. Never serialize this field to clients. */
@@ -147,8 +165,13 @@ export function getSide(role: RoleId): Side {
 /** Validate an explicitly configured set of roles before dealing them. */
 export function validateRoleSetup(playerCount: number, roles: RoleId[]): void {
   const expected = getSideCounts(playerCount);
-  if (roles.length !== playerCount) throw new RuleError('Debe asignarse exactamente un personaje a cada jugador.');
-  for (const role of roles) getSide(role); // Runtime validation for data received from persistence/API.
+  if (!Array.isArray(roles) || roles.length !== playerCount) {
+    throw new RuleError('Debe asignarse exactamente un personaje a cada jugador.');
+  }
+  for (const role of roles) {
+    if (typeof role !== 'string') throw new RuleError('Personaje no válido.');
+    getSide(role); // Runtime validation for data received from persistence/API.
+  }
   const good = roles.filter((r) => getSide(r) === 'GOOD').length;
   const evil = roles.length - good;
   if (good !== expected.good || evil !== expected.evil) {
@@ -165,10 +188,14 @@ export function createGameState(
   players: Player[],
   roleAssignments: RoleAssignment[],
   randomLeaderIndex: number,
+  options?: { teamVoteMode?: TeamVoteMode },
 ): GameState {
+  if (!Array.isArray(players) || !Array.isArray(roleAssignments)) {
+    throw new RuleError('Los jugadores y asignaciones de personaje deben ser listas válidas.');
+  }
   const count = players.length;
   if (count < 5 || count > 10) throw new RuleError('La partida necesita entre 5 y 10 jugadores.');
-  if (players.some((p) => !p.id.trim() || !p.name.trim())) {
+  if (players.some((p) => !p || typeof p.id !== 'string' || typeof p.name !== 'string' || !p.id.trim() || !p.name.trim())) {
     throw new RuleError('Todos los jugadores deben tener identificador y nombre.');
   }
   if (new Set(players.map((p) => p.id)).size !== count) throw new RuleError('Hay identificadores de jugador duplicados.');
@@ -177,7 +204,7 @@ export function createGameState(
   }
   if (
     roleAssignments.length !== count ||
-    roleAssignments.some((r) => !players.some((p) => p.id === r.playerId)) ||
+    roleAssignments.some((r) => !r || typeof r.playerId !== 'string' || !players.some((p) => p.id === r.playerId)) ||
     new Set(roleAssignments.map((r) => r.playerId)).size !== count
   ) {
     throw new RuleError('Debe existir exactamente una asignación de personaje por jugador.');
@@ -197,18 +224,63 @@ export function createGameState(
     currentProposalNumber: 1,
     proposedTeam: [],
     missions: [],
+    ...(options?.teamVoteMode ? { teamVoteMode: options.teamVoteMode } : {}),
+    privateTeamVotes: {},
     privateMissionVotes: {},
   };
 }
 
 export function proposeTeam(state: GameState, playerIds: string[]): GameState {
   if (state.phase !== 'TEAM_PROPOSAL') throw new RuleError('Ahora no se puede proponer un equipo.');
+  if (!Array.isArray(playerIds) || playerIds.some((id) => typeof id !== 'string')) {
+    throw new RuleError('La propuesta de equipo debe contener identificadores válidos.');
+  }
   const required = getTeamSize(state.playerCount, state.missionNumber);
   if (playerIds.length !== required || new Set(playerIds).size !== required) {
     throw new RuleError(`El equipo debe tener exactamente ${required} jugadores distintos.`);
   }
   if (playerIds.some((id) => !state.players.some((p) => p.id === id))) throw new RuleError('El equipo contiene jugadores desconocidos.');
-  return { ...state, proposedTeam: [...playerIds], phase: 'TEAM_VOTE_RESULT' };
+  return { ...state, proposedTeam: [...playerIds], privateTeamVotes: {}, phase: 'TEAM_VOTE_RESULT' };
+}
+
+/**
+ * Online simultaneous team voting. Votes remain hidden in privateTeamVotes until
+ * every player has voted, then the vote resolves automatically and is disclosed
+ * publicly via lastTeamVote. Ties reject (strict majority required).
+ */
+export function submitTeamVote(state: GameState, playerId: string, approve: boolean): GameState {
+  if (state.phase !== 'TEAM_VOTE_RESULT' || state.proposedTeam.length === 0) {
+    throw new RuleError('No hay una propuesta pendiente de votación.');
+  }
+  if (typeof playerId !== 'string' || !state.players.some((p) => p.id === playerId)) {
+    throw new RuleError('Este jugador no pertenece a la partida.');
+  }
+  if (typeof approve !== 'boolean') {
+    throw new RuleError('El voto de equipo debe ser aprobar o rechazar.');
+  }
+  const currentVotes = state.privateTeamVotes ?? {};
+  if (Object.prototype.hasOwnProperty.call(currentVotes, playerId)) {
+    throw new RuleError('Este jugador ya ha votado en esta propuesta.');
+  }
+  const updatedVotes: Record<string, boolean> = { ...currentVotes, [playerId]: approve };
+  const voteIds = Object.keys(updatedVotes);
+  if (voteIds.length < state.playerCount) {
+    return { ...state, privateTeamVotes: updatedVotes };
+  }
+  const approvedCount = state.players.filter((p) => updatedVotes[p.id] === true).length;
+  const rejectedCount = state.playerCount - approvedCount;
+  const approved = approvedCount > state.playerCount / 2;
+  const record: TeamVoteRecord = {
+    missionNumber: state.missionNumber,
+    proposalNumber: state.currentProposalNumber,
+    teamPlayerIds: [...state.proposedTeam],
+    approved,
+    approvedCount,
+    rejectedCount,
+    votes: Object.fromEntries(state.players.map((p) => [p.id, Boolean(updatedVotes[p.id])])),
+  };
+  const resolved = resolveTeamVote({ ...state, privateTeamVotes: {} }, approved);
+  return { ...resolved, lastTeamVote: record };
 }
 
 /** The physical vote is summarized by the administrator; individual votes are not stored. */
@@ -216,21 +288,28 @@ export function resolveTeamVote(state: GameState, approved: boolean): GameState 
   if (state.phase !== 'TEAM_VOTE_RESULT' || state.proposedTeam.length === 0) {
     throw new RuleError('No hay una propuesta pendiente de votación.');
   }
+  if (typeof approved !== 'boolean') {
+    throw new RuleError('El resultado de la votación debe ser un valor booleano.');
+  }
   if (!approved) {
     const failed = state.failedTeamProposals + 1;
-    if (failed >= 5) return { ...state, failedTeamProposals: failed, phase: 'FINISHED', winner: 'EVIL' };
+    if (failed >= 5) {
+      return { ...state, failedTeamProposals: failed, privateTeamVotes: {}, phase: 'FINISHED', winner: 'EVIL' };
+    }
     return {
       ...state,
       failedTeamProposals: failed,
       currentProposalNumber: state.currentProposalNumber + 1,
       leaderIndex: (state.leaderIndex + 1) % state.playerCount,
       proposedTeam: [],
+      privateTeamVotes: {},
       phase: 'TEAM_PROPOSAL',
     };
   }
   return {
     ...state,
     failedTeamProposals: 0,
+    privateTeamVotes: {},
     privateMissionVotes: {},
     missions: [...state.missions, { number: state.missionNumber, teamPlayerIds: [...state.proposedTeam] }],
     phase: 'MISSION_VOTING',
@@ -239,12 +318,16 @@ export function resolveTeamVote(state: GameState, approved: boolean): GameState 
 
 export function submitMissionVote(state: GameState, playerId: string, vote: MissionVote): GameState {
   if (state.phase !== 'MISSION_VOTING') throw new RuleError('La misión no está aceptando votos.');
-  if (!state.proposedTeam.includes(playerId)) throw new RuleError('Este jugador no participa en la misión.');
-  if (state.privateMissionVotes[playerId]) throw new RuleError('Este jugador ya ha votado.');
+  if (typeof playerId !== 'string' || !state.proposedTeam.includes(playerId)) {
+    throw new RuleError('Este jugador no participa en la misión.');
+  }
+  if (Object.prototype.hasOwnProperty.call(state.privateMissionVotes, playerId)) {
+    throw new RuleError('Este jugador ya ha votado.');
+  }
+  if (vote !== 'SUCCESS' && vote !== 'FAIL') throw new RuleError('Voto no válido.');
   const role = state.roles.find((r) => r.playerId === playerId)?.role;
   if (!role) throw new RuleError('No se encuentra el personaje del jugador.');
   if (getSide(role) === 'GOOD' && vote !== 'SUCCESS') throw new RuleError('Los jugadores del Bien solo pueden votar Éxito.');
-  if (vote !== 'SUCCESS' && vote !== 'FAIL') throw new RuleError('Voto no válido.');
   return { ...state, privateMissionVotes: { ...state.privateMissionVotes, [playerId]: vote } };
 }
 
@@ -353,7 +436,9 @@ export function resolveRevealedMission(state: GameState): GameState {
 
 export function resolveAssassination(state: GameState, targetPlayerId: string): GameState {
   if (state.phase !== 'ASSASSINATION') throw new RuleError('No está activa la fase del Asesino.');
-  if (!state.players.some((p) => p.id === targetPlayerId)) throw new RuleError('El objetivo no existe.');
+  if (typeof targetPlayerId !== 'string' || !state.players.some((p) => p.id === targetPlayerId)) {
+    throw new RuleError('El objetivo no existe.');
+  }
   const targetRole = state.roles.find((r) => r.playerId === targetPlayerId)?.role;
   if (!targetRole || getSide(targetRole) !== 'GOOD') {
     throw new RuleError('El Asesino debe señalar a un jugador del Bien.');
@@ -372,17 +457,41 @@ export function resolveAssassination(state: GameState, targetPlayerId: string): 
 export function getInitialKnowledge(state: GameState, playerId: string): { sees: string[]; note?: string } {
   const ownRole = state.roles.find((r) => r.playerId === playerId)?.role;
   if (!ownRole) throw new RuleError('Jugador desconocido.');
-  const roleOf = (id: string) => state.roles.find((r) => r.playerId === id)?.role;
-  const sees = (ids: string[]) => ids.filter((id) => id !== playerId);
+  const seatIndex = new Map(state.players.map((p, idx) => [p.id, idx]));
+  // Sort by public table seat order so array order never leaks role identity
+  // (critical for Percival seeing Merlin and Morgana).
+  const sees = (ids: string[]) =>
+    ids
+      .filter((id) => id !== playerId)
+      .sort((a, b) => (seatIndex.get(a) ?? 0) - (seatIndex.get(b) ?? 0));
 
   if (ownRole === 'MERLIN') {
-    return { sees: sees(state.roles.filter((r) => getSide(r.role) === 'EVIL' && r.role !== 'MORDRED' && r.role !== 'OBERON').map((r) => r.playerId)) };
+    return {
+      sees: sees(
+        state.roles
+          .filter((r) => getSide(r.role) === 'EVIL' && r.role !== 'MORDRED' && r.role !== 'OBERON')
+          .map((r) => r.playerId),
+      ),
+    };
   }
   if (ownRole === 'PERCIVAL') {
-    return { sees: sees(state.roles.filter((r) => r.role === 'MERLIN' || r.role === 'MORGANA').map((r) => r.playerId)), note: 'Entre las personas indicadas están Merlín y, si está presente, Morgana; no se distingue cuál es cuál.' };
+    return {
+      sees: sees(
+        state.roles
+          .filter((r) => r.role === 'MERLIN' || r.role === 'MORGANA')
+          .map((r) => r.playerId),
+      ),
+      note: 'Entre las personas indicadas están Merlín y, si está presente, Morgana; no se distingue cuál es cuál.',
+    };
   }
   if (getSide(ownRole) === 'EVIL' && ownRole !== 'OBERON') {
-    return { sees: sees(state.roles.filter((r) => getSide(r.role) === 'EVIL' && r.role !== 'OBERON' && roleOf(r.playerId) !== undefined).map((r) => r.playerId)) };
+    return {
+      sees: sees(
+        state.roles
+          .filter((r) => getSide(r.role) === 'EVIL' && r.role !== 'OBERON')
+          .map((r) => r.playerId),
+      ),
+    };
   }
   return { sees: [] };
 }

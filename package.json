@@ -1,11 +1,13 @@
 {
   "name": "avalon-rules-engine",
-  "version": "0.9.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "scripts": {
-    "build:test": "tsc src/game/rules.ts src/game/server-contracts.ts src/persistence/postgres-game-command-adapter.ts src/persistence/postgres-game-initializer.ts --target ES2022 --module commonjs --strict --outDir .test-dist",
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.json",
+    "start": "npm run build && node .test-dist/server/index.js",
     "test": "npm run build:test && node --test test/*.test.cjs",
-    "typecheck": "tsc --noEmit --strict --target ES2022 --module commonjs src/game/rules.ts src/game/server-contracts.ts src/persistence/postgres-game-command-adapter.ts src/persistence/postgres-game-initializer.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:sql-contract": "node --test test/sql-contract.test.cjs",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
@@ -13,6 +15,7 @@
     "db:test": "supabase test db"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "typescript": "^5.8.3"
   },
   "engines": {

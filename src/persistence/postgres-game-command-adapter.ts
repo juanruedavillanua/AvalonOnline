@@ -77,8 +77,19 @@ export class PostgresGameCommandAdapter {
 
       const { next, response } = transition(current, actor, envelope);
       if (next.revision !== revision + 1) throw new Error('La transición debe incrementar la revisión exactamente en uno.');
+      if (!response || typeof response !== 'object' || Array.isArray(response)) {
+        throw new Error('La respuesta idempotente debe ser un objeto JSON.');
+      }
       const leader = next.state.players[next.state.leaderIndex]?.id;
       if (!leader) throw new Error('El nuevo estado no contiene un líder válido.');
+      if (!next.state.players.some((p) => p.id === next.adminPlayerId)) {
+        throw new Error('El administrador del nuevo estado no pertenece a la partida.');
+      }
+      const roomStatus = next.state.phase === 'FINISHED'
+        ? 'FINISHED'
+        : next.state.phase === 'CANCELLED'
+          ? 'CANCELLED'
+          : 'ACTIVE';
 
       const stateUpdate = await client.query(
         `update app_private.game_states
@@ -99,9 +110,10 @@ export class PostgresGameCommandAdapter {
 
       const roomUpdate = await client.query(
         `update app_private.rooms
-            set revision = $2, admin_player_id = $3, updated_at = now(), last_activity_at = now()
+            set revision = $2, admin_player_id = $3, status = $5::app_private.room_status,
+                updated_at = now(), last_activity_at = now()
           where id = $1 and revision = $4`,
-        [roomId, next.revision, next.adminPlayerId, revision],
+        [roomId, next.revision, next.adminPlayerId, revision, roomStatus],
       );
       if (roomUpdate.rowCount !== 1) throw new RevisionConflictError();
 

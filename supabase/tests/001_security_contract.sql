@@ -5,11 +5,11 @@ select plan(10);
 
 select has_schema('app_private', 'Existe el esquema privado');
 select ok(
-  (select count(*) = 12 from pg_tables where schemaname = 'app_private'),
-  'El esquema contiene las 12 tablas esperadas'
+  (select count(*) = 19 from pg_tables where schemaname = 'app_private'),
+  'El esquema contiene las 19 tablas esperadas (migraciones 001–005)'
 );
 select ok(
-  (select count(*) = 12
+  (select count(*) = 19
    from pg_class c
    join pg_namespace n on n.oid = c.relnamespace
    where n.nspname = 'app_private' and c.relkind = 'r'
