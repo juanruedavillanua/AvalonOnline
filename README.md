@@ -93,7 +93,7 @@ Copia `.env.example` a `.env.local` y ajusta según tu entorno. **Nunca subas ar
 - `PORT`: puerto HTTP (por defecto `3000`)
 - `SESSION_COOKIE_SECURE`: `true` en producción bajo HTTPS
 - `CORS_ORIGIN`: origen permitido si frontend y API se alojan en dominios distintos
-- `DATABASE_URL` / `DATABASE_SSL` / `DATABASE_POOL_MAX`: conexión a PostgreSQL/Supabase (mínimo efectivo `2` conexiones por instancia; se recomienda `3`–`5` en serverless)
+- `DATABASE_URL` / `DATABASE_SSL` / `DATABASE_POOL_MAX`: conexión a PostgreSQL/Supabase (mínimo efectivo `2` conexiones por instancia; se recomienda `3`–`5` en serverless). Con hosts de Supabase se confía automáticamente en `Supabase Root 2021 CA` manteniendo la verificación TLS activa; se puede sobreescribir con `DATABASE_SSL_CA` o `DATABASE_SSL_CA_BASE64`
 
 ---
 

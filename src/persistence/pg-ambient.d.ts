@@ -6,7 +6,7 @@ declare module 'pg' {
     max?: number;
     idleTimeoutMillis?: number;
     connectionTimeoutMillis?: number;
-    ssl?: boolean | { rejectUnauthorized?: boolean };
+    ssl?: boolean | { rejectUnauthorized?: boolean; ca?: string | string[] };
   }
 
   export class Pool implements PgPoolLike {

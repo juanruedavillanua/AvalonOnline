@@ -25,8 +25,9 @@ DATABASE_POOL_MAX=3
 CORS_ORIGIN=
 ```
 
-- Usa la cadena de **Session/Transaction Pooler** de Supabase.
+- Usa la cadena de **Session/Transaction Pooler** de Supabase (por ejemplo, Transaction pooler en el puerto `6543`).
 - `DATABASE_POOL_MAX` debe ser **≥ 2**: un comando de partida retiene una conexión con `FOR UPDATE` mientras el registro de historial/estadísticas puede usar una segunda conexión. En serverless se recomienda `3`–`5`. El código aplica un mínimo efectivo de `2`.
+- La verificación TLS permanece activa (`rejectUnauthorized: true`). Para hosts de Supabase se confía automáticamente en `Supabase Root 2021 CA`; si usas otro proveedor o un CA distinto, configura `DATABASE_SSL_CA` (PEM) o `DATABASE_SSL_CA_BASE64`.
 
 ## Pasos de despliegue
 
