@@ -44,6 +44,9 @@ Si prefieres SSE nativo y *rate limiting* en un único proceso:
 1. Desplegar `src/server/index.ts` en Railway, Render o Fly.io con `DATABASE_URL` apuntando a Supabase.
 2. En Vercel, desplegar solo `public/` y configurar *rewrites* de `/api/:path*` hacia la URL del backend Node (o `CORS_ORIGIN` y cookies `SameSite`/`Secure` si hay dominios distintos).
 
-## Pendiente de entorno
+## Validación real realizada
 
-Docker, Supabase CLI y PostgreSQL no estaban instalados en la máquina de desarrollo, por lo que la validación real de migraciones/pgTAP y de `PostgresRoomStore` contra PostgreSQL sigue pendiente de ejecutarse en un entorno con base de datos real.
+- **Producción:** `https://avalon-online-livid.vercel.app` (GitHub `main` conectado a Vercel; cada push a `main` despliega automáticamente).
+- **Base de datos:** proyecto Supabase online `avalon-online` (región `eu-west-1`), migraciones `001`–`006` aplicadas y verificadas: 19 tablas en `app_private`, 19 con RLS forzado y 0 políticas. Conexión de la app mediante Transaction pooler (`6543`) con TLS verificado contra `Supabase Root 2021 CA`.
+- **Smoke test HTTPS real:** `GET /api/health` devuelve `persistence: "postgres"` y `realtime: "polling"`; registro de usuario, cookie de sesión segura, creación de sala, lectura del tablero persistido, SSE deshabilitado (`501 SSE_DISABLED`) y listado de salas.
+- **Pendiente opcional:** ejecutar `supabase test db` (pgTAP) con Docker/Supabase CLI local en un entorno que lo permita; la base online ya está validada mediante el smoke test anterior.

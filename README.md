@@ -2,7 +2,7 @@
 
 Plataforma web multijugador basada en *The Resistance: Ávalon*, con motor de reglas autoritativo en servidor, autenticación segura, salas privadas, comunicación en tiempo real mediante **SSE (Server-Sent Events)**, persistencia preparada para **PostgreSQL/Supabase** e interfaz medieval fantástica artúrica *responsive*.
 
-> **Estado actual:** `v1.0.0-rc.1` (funcional de principio a fin tanto en local con memoria como con persistencia PostgreSQL/Supabase, incluido modo serverless con *polling*; validación contra PostgreSQL/Supabase real pendiente de un entorno con Docker/Supabase CLI/`psql`).
+> **Estado actual:** `v1.0.0-rc.1` desplegado en producción en **Vercel + Supabase online** (`https://avalon-online-livid.vercel.app`), con persistencia PostgreSQL real, sincronización por *polling* y despliegue automático desde `main` en GitHub. También funciona en local con memoria o PostgreSQL/Supabase.
 
 ---
 
