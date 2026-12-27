@@ -1,6 +1,6 @@
 # ROADMAP — Ávalon Online
 
-**Última actualización:** 2026-12-26  
+**Última actualización:** 2026-12-27  
 **Rama de desarrollo:** `dev/avalon-completion` (a partir de `main` en `b4d40e1`)  
 **Versión base auditada:** `v0.9.0`
 
@@ -117,7 +117,9 @@
 - [x] Exponer `AvalonApp.handler` y documentar estrategia de despliegue serverless en `VERCEL_DEPLOYMENT.md`
 - [x] Política de retención y limpieza de recibos/sesiones/tokens caducados (`db/maintenance_cleanup.sql`)
 - [x] Guía reproducible en `README.md` para levantar Supabase/PostgreSQL local y ejecutar `supabase test db`
-- [ ] **Pendiente de código (Vercel Opción A):** migrar `RoomService` y `RoomEventHub` fuera de memoria a PostgreSQL + Supabase Realtime/polling
+- [x] **Vercel Opción A:** salas persistidas en PostgreSQL (`PostgresRoomStore` sobre `app_private.room_snapshots` con `FOR UPDATE`), sincronización por *polling* (`realtimeMode: 'polling'` en `api/index.js`, detección automática en frontend), expiración perezosa de presencia en lecturas/escrituras hidratadas, mutex local por sala para evitar carreras de hidratación, pool mínimo efectivo de 2 conexiones y entrypoint `api/index.js`
+- [x] Pruebas de integración serverless con dos instancias compartiendo almacén (partida completa 5 jugadores con historial/estadísticas, polling/SSE deshabilitado, listado de salas y reclamación de anfitrión tras expiración de presencia): `test/serverless-polling.test.cjs` (104/104 superadas)
+- [x] Pruebas pgTAP adicionales (`003_room_snapshots_contract.sql`) y contrato SQL para migración `006`
 - [ ] **Pendiente de entorno:** validación real con Docker/PostgreSQL/Supabase local (no instalados en esta máquina)
 
 ### ETAPA 10 — Seguridad y pruebas completas

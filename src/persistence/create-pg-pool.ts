@@ -16,9 +16,12 @@ export function createPgPoolFromConfig(config: PgPoolEnvConfig): Pool {
   if (!config.connectionString || !config.connectionString.trim()) {
     throw new Error('DATABASE_URL es obligatorio para crear el pool de PostgreSQL.');
   }
+  // Minimum 2 connections: room commands hold a FOR UPDATE lock on one client
+  // while match history persistence may need a second connection.
+  const max = config.max ?? 10;
   const poolConfig: PoolConfig = {
     connectionString: config.connectionString,
-    max: config.max ?? 10,
+    max: Number.isInteger(max) ? Math.min(50, Math.max(2, max)) : 10,
     idleTimeoutMillis: config.idleTimeoutMs ?? 30_000,
     connectionTimeoutMillis: config.connectionTimeoutMs ?? 5_000,
     ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
@@ -33,6 +36,6 @@ export function createPgPoolFromEnv(env: NodeJS.ProcessEnv = process.env): Pool 
   return createPgPoolFromConfig({
     connectionString,
     ssl,
-    max: Number.isInteger(max) && max >= 1 && max <= 50 ? max : 10,
+    max: Number.isInteger(max) ? max : 10,
   });
 }

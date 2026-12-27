@@ -16,9 +16,14 @@ function getApp() {
     throw new Error('DATABASE_URL es obligatorio en producción (Vercel). Configúralo en las variables de entorno del proyecto.');
   }
 
+  // At least 2 connections are required: a room command holds its FOR UPDATE
+  // transaction client while match history/statistics may write through the pool.
+  const configuredPoolMax = Number(process.env.DATABASE_POOL_MAX || '3');
+  const poolMax = Number.isInteger(configuredPoolMax) ? Math.min(50, Math.max(2, configuredPoolMax)) : 3;
+
   const pgPool = createPgPoolFromEnv({
     ...process.env,
-    DATABASE_POOL_MAX: process.env.DATABASE_POOL_MAX || '3',
+    DATABASE_POOL_MAX: String(poolMax),
     DATABASE_SSL: process.env.DATABASE_SSL || 'true',
   });
 

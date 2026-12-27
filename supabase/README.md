@@ -26,4 +26,4 @@ npm run db:stop
 
 `app_private` se excluye deliberadamente de `api.schemas` en `config.toml`. Por tanto, el backend no debe intentar acceder a este esquema mediante PostgREST/Supabase JS. El diseño previsto es una conexión PostgreSQL directa, exclusivamente del lado servidor, con un rol SQL dedicado de privilegios mínimos. La migración 002 concede permisos a `service_role` para el caso de uso backend privilegiado documentado, pero eso no publica el esquema en PostgREST ni convierte `service_role` en una conexión PostgreSQL directa.
 
-Las pruebas pgTAP comprueban los invariantes catalogados en una instancia Supabase local. No prueban todavía autorización por comando, aislamiento entre usuarios, idempotencia concurrente ni reconexión.
+Las pruebas pgTAP (`001`–`003`) comprueban los invariantes de esquema, RLS y permisos catalogados en una instancia Supabase local. La autorización por comando, el aislamiento entre usuarios, la idempotencia concurrente y la reconexión se cubren en la suite Node (`test/*.test.cjs`, incluida la integración serverless con almacén compartido).

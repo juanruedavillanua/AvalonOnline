@@ -1,51 +1,48 @@
-# Plan de despliegue en Vercel — Ávalon Online
+# Despliegue en Vercel — Ávalon Online
 
-Este documento describe qué está listo hoy para producción y qué **debe adaptarse antes** de desplegar la API completa en **Vercel**.
+Este documento describe el estado del despliegue serverless **Vercel + Supabase** de la API completa de Ávalon Online.
 
-## Diagnóstico rápido
+## Estado actual (Opción A implementada)
 
-En Vercel, las funciones son **serverless (sin estado persistente en memoria y con tiempo máximo de ejecución)**. Por eso, desplegar hoy directamente `src/server/index.ts` en Vercel **no funcionaría correctamente** para partidas multijugador por tres motivos concretos:
+La Opción A (todo en Vercel + Supabase) está implementada en código:
 
-1. **Salas activas en memoria (`RoomService`):** cada invocación serverless puede ejecutarse en una instancia distinta o reiniciarse (*cold start*), haciendo desaparecer salas o desincronizando turnos.
-2. **SSE en memoria (`RoomEventHub`):** `GET /api/rooms/:roomId/events` mantiene conexiones abiertas en un único proceso. Un comando recibido en la instancia A no se difunde a un cliente SSE conectado a la instancia B.
-3. **Rate limiter en memoria (`RateLimiter`):** no se comparte entre instancias serverless.
+1. **Salas fuera de memoria (`PostgresRoomStore`):** `app_private.room_snapshots` guarda el snapshot completo de cada sala/partida. Cada escritura usa una transacción con `FOR UPDATE` y `version = version + 1`, por lo que instancias serverless concurrentes quedan serializadas.
+2. **Tiempo real por *polling*:** en Vercel `api/index.js` arranca con `realtimeMode: 'polling'`. `GET /api/health` expone `realtime: "polling"`; el frontend (`public/js/api.js`) lo detecta y sincroniza el tablero cada 2 s (o al volver a la pestaña) en lugar de abrir SSE. `GET /api/rooms/:id/events` devuelve `501 SSE_DISABLED` en este modo.
+3. **Presencia serverless:** al no haber *sweeper* en segundo plano, la expiración de *leases* se aplica de forma perezosa al hidratar la sala desde PostgreSQL (lecturas y escrituras), de modo que los jugadores abandonados pasan a desconectados y se puede reclamar anfitrión/administración.
+4. **Autenticación, historial y estadísticas:** `PostgresAuthRepository` sobre las migraciones `001`–`006`.
+5. **Rate limiting:** sigue siendo en memoria por instancia. Para un límite global en producción usar Upstash Redis, Vercel WAF o similar.
 
----
+Entrypoint serverless: `api/index.js` (Vercel Function) + `vercel.json` con *rewrites* de `/api/:path*` y del SPA estático en `public/`.
 
-## Qué ya está preparado
-
-- Frontend estático desacoplado en `public/` listo para servir desde CDN de Vercel.
-- Handler HTTP exportado sin acoplar a `listen()` en `AvalonApp.handler` (`src/server/create-app-server.ts`).
-- `src/server/index.ts` conecta automáticamente `PostgresAuthRepository` con `createPgPoolFromEnv()` cuando `DATABASE_URL` está definido (`persistenceMode: 'postgres-auth-memory-rooms'`).
-- `PostgresCommandService` y `PostgresGameCommandAdapter` listos para ejecutar comandos de partida con `FOR UPDATE` y recibos idempotentes SHA-256 sobre PostgreSQL.
-- Migraciones `001`–`004` y pruebas pgTAP actualizadas (18 tablas en `app_private` con RLS forzado).
-
----
-
-## Dos caminos de despliegue
-
-### Opción A — Todo en Vercel + Supabase (recomendado si quieres solo Vercel)
-1. **Base de datos:** crear proyecto en Supabase y aplicar migraciones `001`–`004` (`supabase db push` o SQL editor).
-2. **Persistencia completa de salas:** implementar `PostgresRoomRepository` / `RoomService` asíncrono sobre las tablas `app_private.rooms`, `players`, `player_secrets`, `player_presence`, `game_states` y `command_receipts` usando `PostgresCommandService`.
-3. **Tiempo real serverless:** sustituir `RoomEventHub` SSE en memoria por **Supabase Realtime** (canal privado autenticado que solo emite «cambió `revision`») o *polling* ligero por `revision`.
-4. **Rate limiting distribuido:** usar Upstash Redis o Vercel Firewall/WAF.
-5. **Entrypoint Vercel:** exponer `AvalonApp.handler` en una Vercel Function (`api/[...path].ts`) y servir `public/` como estáticos.
-
-### Opción B — Frontend en Vercel + Backend Node/SSE persistente (camino más rápido)
-1. **Backend (`src/server/index.ts`):** desplegar en un servicio Node persistente (Railway, Render o Fly.io) donde `RoomService` y el hub SSE `RoomEventHub` viven en un solo proceso, con `DATABASE_URL` apuntando a Supabase para usuarios, sesiones e historial.
-2. **Frontend (`public/`):** desplegar en Vercel y configurar *rewrites* en `vercel.json` de `/api/:path*` hacia la URL del backend Node (o configurar `CORS_ORIGIN` y `SameSite`/`Secure` si se usan dominios distintos).
-
----
-
-## Variables de entorno requeridas en producción
+## Variables de entorno requeridas en producción (Vercel)
 
 ```env
 NODE_ENV=production
 SESSION_COOKIE_SECURE=true
 DATABASE_URL=postgresql://<usuario>:<password>@<host>:5432/postgres
 DATABASE_SSL=true
-DATABASE_POOL_MAX=10
+DATABASE_POOL_MAX=3
 CORS_ORIGIN=
 ```
 
-> **Importante:** en Vercel/Supabase con conexiones serverless, usa la cadena de **Session/Transaction Pooler** de Supabase y un `DATABASE_POOL_MAX` bajo (p. ej. `1`–`5` por función) para no agotar conexiones.
+- Usa la cadena de **Session/Transaction Pooler** de Supabase.
+- `DATABASE_POOL_MAX` debe ser **≥ 2**: un comando de partida retiene una conexión con `FOR UPDATE` mientras el registro de historial/estadísticas puede usar una segunda conexión. En serverless se recomienda `3`–`5`. El código aplica un mínimo efectivo de `2`.
+
+## Pasos de despliegue
+
+1. Crear proyecto en Supabase y aplicar las migraciones `supabase/migrations/20261226000100…20261226000600_*.sql` (`supabase db push` o SQL Editor). Verificar con `supabase test db` (3 archivos pgTAP).
+2. En Vercel, configurar las variables de entorno anteriores y desplegar el repositorio (`npm run build` compila TypeScript a `.test-dist/`, que consume `api/index.js`).
+3. Comprobar `GET /api/health`: debe devolver `persistence: "postgres"` y `realtime: "polling"`.
+4. Programar `db/maintenance_cleanup.sql` (cron de Supabase/pg_cron o job externo) para purgar recibos, sesiones y tokens caducados.
+5. Configurar un proveedor de correo real para `onPasswordResetToken` si se usa recuperación de contraseña en producción.
+
+## Opción B — Frontend en Vercel + Backend Node/SSE persistente
+
+Si prefieres SSE nativo y *rate limiting* en un único proceso:
+
+1. Desplegar `src/server/index.ts` en Railway, Render o Fly.io con `DATABASE_URL` apuntando a Supabase.
+2. En Vercel, desplegar solo `public/` y configurar *rewrites* de `/api/:path*` hacia la URL del backend Node (o `CORS_ORIGIN` y cookies `SameSite`/`Secure` si hay dominios distintos).
+
+## Pendiente de entorno
+
+Docker, Supabase CLI y PostgreSQL no estaban instalados en la máquina de desarrollo, por lo que la validación real de migraciones/pgTAP y de `PostgresRoomStore` contra PostgreSQL sigue pendiente de ejecutarse en un entorno con base de datos real.

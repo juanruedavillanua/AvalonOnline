@@ -105,29 +105,65 @@ export function createAvalonServer(options: AvalonServerOptions = {}): AvalonApp
   const realtimeMode = options.realtimeMode ?? 'sse';
   const publicDir = options.publicDir;
 
+  // Per-room local mutex: prevents a shared in-memory RoomService instance from
+  // being overwritten by a concurrent read hydration while a transactional write
+  // is awaiting I/O. Cross-instance concurrency is serialized by the store row lock.
+  const localRoomLocks = new Map<string, Promise<void>>();
+  const withLocalRoomLock = async <T>(roomId: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = localRoomLocks.get(roomId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const tail = previous.then(() => gate);
+    localRoomLocks.set(roomId, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (localRoomLocks.get(roomId) === tail) {
+        localRoomLocks.delete(roomId);
+      }
+    }
+  };
+
   const hydrateRoom = async (roomId: string): Promise<void> => {
     if (!roomStore) return;
-    const snap = await roomStore.loadRoom(roomId);
-    if (snap) roomService.importRoomSnapshot(snap);
+    await withLocalRoomLock(roomId, async () => {
+      const snap = await roomStore.loadRoom(roomId);
+      if (snap) {
+        roomService.importRoomSnapshot(snap);
+        // Lazy presence expiry so serverless/polling deployments (no background
+        // sweeper) report abandoned players and host transfers accurately.
+        roomService.expireStalePresenceInRoom(roomId);
+      }
+    });
   };
 
   const withRoomWrite = async <T>(roomId: string, fn: () => T | Promise<T>): Promise<T> => {
     if (!roomStore) return fn();
-    return roomStore.withLockedRoom(roomId, async (current) => {
-      if (!current) {
-        throw new RoomError('La sala no existe.', 'NOT_FOUND', 404);
-      }
-      roomService.importRoomSnapshot(current);
-      const result = await fn();
-      const next = roomService.exportRoomSnapshot(roomId);
-      return { next: next ?? undefined, result };
-    });
+    return withLocalRoomLock(roomId, () =>
+      roomStore.withLockedRoom(roomId, async (current) => {
+        if (!current) {
+          throw new RoomError('La sala no existe.', 'NOT_FOUND', 404);
+        }
+        roomService.importRoomSnapshot(current);
+        roomService.expireStalePresenceInRoom(roomId);
+        const result = await fn();
+        const next = roomService.exportRoomSnapshot(roomId);
+        return { next: next ?? undefined, result };
+      }),
+    );
   };
 
   const sweeper = options.enablePresenceSweeper === false
     ? null
     : setInterval(() => {
-        roomService.expireStalePresence();
+        // With a persistent store, sweeps only touch in-memory state and would
+        // be reverted by the next snapshot hydration; expiry is applied lazily
+        // on every hydrated read/write instead.
+        if (!roomStore) roomService.expireStalePresence();
         rateLimiter.cleanup();
       }, 30_000);
   if (sweeper) sweeper.unref();

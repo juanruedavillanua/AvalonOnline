@@ -430,21 +430,40 @@ export class RoomService {
     this.emit(room, 'PRESENCE_UPDATED');
   }
 
+  /**
+   * Marks players whose presence lease expired as disconnected inside one
+   * already-hydrated room without emitting events or touching persistence.
+   * Used by stateless/serverless deployments to apply lazy presence expiry
+   * when a snapshot is loaded from the database. Returns count updated.
+   */
+  expireStalePresenceInRoom(roomId: string): number {
+    const room = this.rooms.get(roomId);
+    if (!room) return 0;
+    return this.expireRoomPresence(room);
+  }
+
   /** Marks players whose presence lease expired as disconnected. Returns count updated. */
   expireStalePresence(): number {
-    const cutoff = this.now().getTime() - this.presenceLeaseMs;
     let changed = 0;
     for (const room of this.rooms.values()) {
-      let roomChanged = false;
-      for (const p of room.participants) {
-        if (p.connected && Date.parse(p.lastSeenAt) < cutoff) {
-          p.connected = false;
-          this.syncPlayerConnectionInGame(room, p.playerId, false);
-          roomChanged = true;
-          changed += 1;
-        }
+      const roomChanged = this.expireRoomPresence(room);
+      if (roomChanged > 0) {
+        changed += roomChanged;
+        this.emit(room, 'PRESENCE_UPDATED');
       }
-      if (roomChanged) this.emit(room, 'PRESENCE_UPDATED');
+    }
+    return changed;
+  }
+
+  private expireRoomPresence(room: InternalRoom): number {
+    const cutoff = this.now().getTime() - this.presenceLeaseMs;
+    let changed = 0;
+    for (const p of room.participants) {
+      if (p.connected && Date.parse(p.lastSeenAt) < cutoff) {
+        p.connected = false;
+        this.syncPlayerConnectionInGame(room, p.playerId, false);
+        changed += 1;
+      }
     }
     return changed;
   }

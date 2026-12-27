@@ -2,7 +2,7 @@
 
 Plataforma web multijugador basada en *The Resistance: Ávalon*, con motor de reglas autoritativo en servidor, autenticación segura, salas privadas, comunicación en tiempo real mediante **SSE (Server-Sent Events)**, persistencia preparada para **PostgreSQL/Supabase** e interfaz medieval fantástica artúrica *responsive*.
 
-> **Estado actual:** `v1.0.0-rc.1` (funcional de principio a fin en servidor local con almacenamiento en memoria; validación contra PostgreSQL/Supabase real pendiente de un entorno con Docker/Supabase CLI/`psql`).
+> **Estado actual:** `v1.0.0-rc.1` (funcional de principio a fin tanto en local con memoria como con persistencia PostgreSQL/Supabase, incluido modo serverless con *polling*; validación contra PostgreSQL/Supabase real pendiente de un entorno con Docker/Supabase CLI/`psql`).
 
 ---
 
@@ -37,6 +37,7 @@ src/
   rooms/
     types.ts                  # DTOs de sala, eventos y errores
     room-service.ts           # Ciclo de vida de salas, presencia, comandos e historial
+    postgres-room-store.ts    # Snapshots de sala bloqueados con FOR UPDATE (serverless)
   persistence/
     postgres-game-command-adapter.ts  # Transacción FOR UPDATE + recibos idempotentes
     postgres-game-initializer.ts      # Inicialización atómica de partida
@@ -49,7 +50,8 @@ src/
     create-app-server.ts      # API REST + SSE + archivos estáticos seguros
     index.ts                  # Entrypoint HTTP
 public/                       # Frontend SPA modular (HTML/CSS/JS sin innerHTML) + assets
-db/                           # Migraciones SQL 001..004 + mantenimiento
+api/index.js                  # Entrypoint serverless Vercel (PostgreSQL + polling)
+db/                           # Migraciones SQL 001..006 + mantenimiento
 supabase/                     # config.toml, migraciones espejo y tests pgTAP
 test/                         # Suite automatizada con node:test
 ```
@@ -91,21 +93,23 @@ Copia `.env.example` a `.env.local` y ajusta según tu entorno. **Nunca subas ar
 - `PORT`: puerto HTTP (por defecto `3000`)
 - `SESSION_COOKIE_SECURE`: `true` en producción bajo HTTPS
 - `CORS_ORIGIN`: origen permitido si frontend y API se alojan en dominios distintos
-- `DATABASE_URL` / `DATABASE_SSL` / `DATABASE_POOL_MAX`: configuración futura para conectar PostgreSQL
+- `DATABASE_URL` / `DATABASE_SSL` / `DATABASE_POOL_MAX`: conexión a PostgreSQL/Supabase (mínimo efectivo `2` conexiones por instancia; se recomienda `3`–`5` en serverless)
 
 ---
 
 ## Base de datos y Supabase
 
-Las migraciones `001` a `004` alojan todas las tablas en el esquema privado `app_private`, **excluido de PostgREST** y con **RLS activado y forzado sin políticas para clientes**.
+Las migraciones `001` a `006` alojan todas las tablas en el esquema privado `app_private`, **excluido de PostgREST** y con **RLS activado y forzado sin políticas para clientes**.
 
 - `001_initial_schema.sql`: salas, jugadores, presencia, estado, secretos, propuestas, misiones, votos, revelación y recibos.
 - `002_hardening.sql`: permisos explícitos para `service_role` y *constraints* adicionales.
 - `003_command_snapshot.sql`: columna `state_payload jsonb` privada para snapshots transaccionales.
 - `004_users_profiles_stats.sql`: perfiles, credenciales aisladas, sesiones *hashed*, tokens de recuperación e historial de partidas.
+- `005_room_snapshots.sql`: snapshots transaccionales de salas para ejecución serverless (bloqueo `FOR UPDATE`).
+- `006_standalone_user_profiles.sql`: permite autenticación propia (scrypt) sin depender de `auth.users` ni de `app_private.rooms`.
 - `db/maintenance_cleanup.sql`: limpieza periódica de recibos y tokens caducados.
 
-> **Aviso de validación:** Docker, Supabase CLI y PostgreSQL no estaban disponibles en el entorno de desarrollo. Por tanto, las pruebas actuales validan la lógica, contratos, adaptadores con *mocks* y API HTTP/SSE en memoria, pero **no** sustituyen ejecutar `supabase db reset --local` y `supabase test db` contra una instancia PostgreSQL real. Nota: tras aplicar la migración `004`, `app_private` contiene **18 tablas** (la prueba heredada `supabase/tests/001_security_contract.sql` comprueba las 12 tablas originales de `001`–`003`).
+> **Aviso de validación:** Docker, Supabase CLI y PostgreSQL no estaban disponibles en el entorno de desarrollo. Por tanto, las pruebas actuales validan la lógica, contratos, adaptadores con *mocks* y API HTTP/SSE/polling con almacenes en memoria compartidos, pero **no** sustituyen ejecutar `supabase db reset --local` y `supabase test db` contra una instancia PostgreSQL real. Tras aplicar las migraciones `001`–`006`, `app_private` contiene **19 tablas** (comprobado por `supabase/tests/001_security_contract.sql` y `003_room_snapshots_contract.sql`).
 
 ---
 
@@ -123,9 +127,10 @@ Las migraciones `001` a `004` alojan todas las tablas en el esquema privado `app
 
 ## Despliegue (checklist antes de producción)
 
-1. Provisionar PostgreSQL/Supabase y aplicar migraciones `001`–`004` en una base de datos de staging primero.
-2. Ejecutar `supabase test db` (ajustando el recuento de tablas de la prueba `001` de 12 a 18).
-3. Conectar la composición viva de `PostgresAuthRepository` y `PostgresCommandService` en `src/server/index.ts`.
+1. Provisionar PostgreSQL/Supabase y aplicar migraciones `001`–`006` en una base de datos de staging primero.
+2. Ejecutar `supabase test db` (3 archivos pgTAP: contratos de seguridad, auth/historial y room_snapshots).
+3. Configurar `DATABASE_URL` (pooler de sesión/transacción de Supabase) y `DATABASE_POOL_MAX` ≥ 2; en Vercel la API (`api/index.js`) usa `PostgresAuthRepository` + `PostgresRoomStore` y sincronización por *polling* (`realtimeMode: 'polling'`), mientras que `src/server/index.ts` usa SSE en un proceso Node persistente. Ver `VERCEL_DEPLOYMENT.md`.
 4. Configurar HTTPS obligatorio, `NODE_ENV=production`, `SESSION_COOKIE_SECURE=true` y `DATABASE_URL` con rol de privilegios mínimos.
 5. Programar la ejecución periódica de `db/maintenance_cleanup.sql`.
 6. Configurar un proveedor real de correo electrónico para `onPasswordResetToken`.
+7. Para partidas en serverless: usar *polling* (ya automático según `/api/health`) o migrar a Supabase Realtime; el *rate limiting* en memoria es por instancia (usar Upstash/Vercel WAF si se necesita global).

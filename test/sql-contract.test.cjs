@@ -107,3 +107,13 @@ test('la migración 005 añade room_snapshots con RLS forzado y espejo en Supaba
   assert.match(m5, /revoke all on table app_private\.room_snapshots from public, anon, authenticated/i);
   assert.match(m5, /grant select, insert, update, delete on table app_private\.room_snapshots to service_role/i);
 });
+
+test('la migración 006 permite perfiles standalone y elimina FK a auth.users/rooms con espejo en Supabase', () => {
+  const m6 = fs.readFileSync(path.join(__dirname, '../db/006_standalone_user_profiles.sql'), 'utf8');
+  const s6 = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261226000600_standalone_user_profiles.sql'), 'utf8');
+  assert.equal(m6, s6);
+  assert.match(m6, /alter table app_private\.user_profiles[\s\S]*drop constraint if exists user_profiles_user_id_fkey/i);
+  assert.match(m6, /alter table app_private\.match_history[\s\S]*drop constraint if exists match_history_room_id_fkey/i);
+  const pgtap003 = fs.readFileSync(path.join(__dirname, '../supabase/tests/003_room_snapshots_contract.sql'), 'utf8');
+  assert.match(pgtap003, /room_snapshots/i);
+});
